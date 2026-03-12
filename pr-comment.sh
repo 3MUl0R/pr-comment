@@ -275,10 +275,12 @@ if [[ -z "$MESSAGE" ]]; then
 fi
 
 # ─── Compose final body ─────────────────────────────────────────────────────
-# Write the final body to a temp file to preserve trailing newlines,
-# then send via gh api --input.
+# Write the final body to a temp file, then build a JSON payload using jq
+# and send via gh api --input. This avoids shell variable round-tripping
+# which would strip trailing newlines from file-based content.
 FINAL_BODY_FILE=$(mktemp)
-trap 'rm -f "$BODY_TMPFILE" "$FINAL_BODY_FILE"' EXIT
+JSON_PAYLOAD_FILE=$(mktemp)
+trap 'rm -f "$BODY_TMPFILE" "$FINAL_BODY_FILE" "$JSON_PAYLOAD_FILE"' EXIT
 
 if [[ "$USE_BODY_FILE" == "true" ]]; then
   # Message came from file(s) — prepend marker to the temp file content
@@ -288,7 +290,8 @@ else
   printf '%s\n\n%s' "$MSG_MARKER" "$MESSAGE" > "$FINAL_BODY_FILE"
 fi
 
-BODY=$(<"$FINAL_BODY_FILE")
+# Build JSON payload from file content using jq (preserves all whitespace)
+jq -Rs '{body: .}' < "$FINAL_BODY_FILE" > "$JSON_PAYLOAD_FILE"
 
 # ─── Create or update comment ───────────────────────────────────────────────
 if [[ -n "$EXISTING_ID" ]]; then
@@ -296,17 +299,17 @@ if [[ -n "$EXISTING_ID" ]]; then
     # Delete and recreate to move to bottom
     # Fail on delete errors (don't silently create duplicates)
     gh api "${API}/issues/comments/${EXISTING_ID}" -X DELETE
-    COMMENT_RESULT=$(gh api "${API}/issues/${ISSUE_NUMBER}/comments" -f body="$BODY" --jq '.id')
+    COMMENT_RESULT=$(gh api "${API}/issues/${ISSUE_NUMBER}/comments" --input "$JSON_PAYLOAD_FILE" --jq '.id')
     echo "Refreshed comment #${EXISTING_ID} -> #${COMMENT_RESULT}"
     # Original reports comment-updated for refresh mode (main.ts#L126)
     echo "comment-updated=true" >> "$GITHUB_OUTPUT"
   else
-    COMMENT_RESULT=$(gh api "${API}/issues/comments/${EXISTING_ID}" -X PATCH -f body="$BODY" --jq '.id')
+    COMMENT_RESULT=$(gh api "${API}/issues/comments/${EXISTING_ID}" -X PATCH --input "$JSON_PAYLOAD_FILE" --jq '.id')
     echo "Updated comment #${COMMENT_RESULT}"
     echo "comment-updated=true" >> "$GITHUB_OUTPUT"
   fi
 else
-  COMMENT_RESULT=$(gh api "${API}/issues/${ISSUE_NUMBER}/comments" -f body="$BODY" --jq '.id')
+  COMMENT_RESULT=$(gh api "${API}/issues/${ISSUE_NUMBER}/comments" --input "$JSON_PAYLOAD_FILE" --jq '.id')
   echo "Created comment #${COMMENT_RESULT}"
   echo "comment-created=true" >> "$GITHUB_OUTPUT"
 fi
