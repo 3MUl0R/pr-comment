@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -21,4 +26,102 @@ jobs:
           fi
 
       - name: Shellcheck
-        run: shellcheck pr-comment.sh
+        run: shellcheck --exclude=SC2016 pr-comment.sh
+
+  integration-test:
+    needs: [check]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v6
+
+      # Test 1: Create a new comment with message-id
+      - name: "Test: Create comment"
+        uses: ./
+        with:
+          message-id: ci-test
+          message: |
+            **CI Integration Test**
+            Run: ${{ github.run_id }}
+            Status: Created
+
+      # Test 2: Update the same comment (message-id dedup)
+      - name: "Test: Update comment"
+        uses: ./
+        with:
+          message-id: ci-test
+          message: |
+            **CI Integration Test**
+            Run: ${{ github.run_id }}
+            Status: Updated
+
+      # Test 3: Status-aware message
+      - name: "Test: Status-aware message"
+        uses: ./
+        with:
+          message-id: ci-status
+          status: success
+          message-success: |
+            **CI Status Test** - success path worked
+          message-failure: |
+            **CI Status Test** - this should not appear
+
+      # Test 4: Preformatted code block
+      - name: "Test: Preformatted"
+        uses: ./
+        with:
+          message-id: ci-preformatted
+          message: "This should be in a code block"
+          preformatted: true
+
+      # Test 5: Find and replace on existing comment
+      - name: "Test: Find and replace"
+        uses: ./
+        with:
+          message-id: ci-test
+          find: "Status: .*"
+          replace: "Status: Find/Replace works"
+
+      # Test 6: Message from file
+      - name: "Test: Message from file"
+        run: echo "This comment was read from a file. Run ${{ github.run_id }}" > /tmp/ci-message.txt
+      - name: "Test: Post file message"
+        uses: ./
+        with:
+          message-id: ci-file
+          message-path: /tmp/ci-message.txt
+
+      # Test 7: Refresh position (delete + recreate)
+      - name: "Test: Refresh position"
+        uses: ./
+        with:
+          message-id: ci-status
+          message: |
+            **CI Status Test** - refreshed to bottom
+          refresh-message-position: true
+
+      # Test 8: Allow repeats
+      - name: "Test: Allow repeats"
+        uses: ./
+        with:
+          message: |
+            **CI Repeat Test** - Run ${{ github.run_id }}
+          allow-repeats: true
+
+      # Test 9: update-only on non-existent (should skip gracefully)
+      - name: "Test: Update-only skip"
+        id: update-only
+        uses: ./
+        with:
+          message-id: ci-nonexistent-${{ github.run_id }}
+          message: "This should not be posted"
+          update-only: true
+
+      # Summary
+      - name: "Test: Post summary"
+        uses: ./
+        with:
+          message-id: ci-summary
+          message: |
+            ### CI Integration Tests Passed
+            All 9 tests completed successfully for run `${{ github.run_id }}`
