@@ -1,11 +1,11 @@
 name: "PR Comment"
-description: "Add, update, or manage pull request comments. Zero dependencies — pure shell + GitHub CLI."
+description: "Add, update, or manage pull request comments. No Node.js — pure shell + GitHub CLI."
 inputs:
   message:
-    description: "The comment message body."
+    description: "The comment message body. Mutually exclusive with message-path."
     required: false
   message-path:
-    description: "Path(s) to file(s) whose contents become the message. Separate multiple paths with newlines."
+    description: "Path(s) or glob(s) to file(s) whose contents become the message. Separate multiple with newlines. Mutually exclusive with message."
     required: false
   message-id:
     description: "Unique identifier for this comment. Used to find/update existing comments instead of creating duplicates."
@@ -59,10 +59,16 @@ inputs:
     default: "false"
     required: false
   find:
-    description: "Regex pattern(s) to find in an existing comment body (one per line)."
+    description: "Regex pattern(s) to find in an existing comment body (one per line). Supports inline modifiers like /pattern/gi."
     required: false
   replace:
-    description: "Replacement string(s) for each find pattern (one per line)."
+    description: "Replacement string(s) for each find pattern (one per line). If only one replacement is provided for multiple patterns, it is reused for all."
+    required: false
+  github-host:
+    description: "GitHub Enterprise Server hostname (e.g., github.example.com). Sets GH_HOST for the gh CLI."
+    required: false
+  github-enterprise-token:
+    description: "Token for GitHub Enterprise Server. Sets GH_ENTERPRISE_TOKEN for the gh CLI."
     required: false
 outputs:
   comment-created:
@@ -101,6 +107,8 @@ runs:
         INPUT_PREFORMATTED: ${{ inputs.preformatted }}
         INPUT_FIND: ${{ inputs.find }}
         INPUT_REPLACE: ${{ inputs.replace }}
+        INPUT_GITHUB_HOST: ${{ inputs.github-host }}
+        INPUT_GITHUB_ENTERPRISE_TOKEN: ${{ inputs.github-enterprise-token }}
         GITHUB_EVENT_PATH: ${{ github.event_path }}
         GITHUB_SHA: ${{ github.sha }}
       run: |

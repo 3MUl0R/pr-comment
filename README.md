@@ -2,7 +2,9 @@
 
 A lightweight GitHub Action to add, update, or manage pull request comments.
 
-**Zero dependencies** — pure shell + GitHub CLI. No Node.js, no `node_modules`, no build step. Immune to Node.js version deprecations.
+**No Node.js required** — uses only `bash`, `jq`, `perl`, and `gh` (all pre-installed on GitHub runners). No `node_modules`, no build step, immune to Node.js version deprecations.
+
+Drop-in compatible with [mshick/add-pr-comment](https://github.com/mshick/add-pr-comment) — uses the same `<!-- add-pr-comment:... -->` markers so existing sticky comments are found and updated seamlessly.
 
 ## Usage
 
@@ -44,12 +46,44 @@ A lightweight GitHub Action to add, update, or manage pull request comments.
     preformatted: true
 ```
 
+### Glob file paths
+
+```yaml
+- uses: 3MUl0R/pr-comment@v1
+  with:
+    message-path: |
+      reports/*.txt
+      summary.md
+```
+
+### Find and replace in existing comment
+
+```yaml
+- uses: 3MUl0R/pr-comment@v1
+  with:
+    message-id: "status-tracker"
+    find: |
+      Status: .*/gi
+    replace: |
+      Status: Complete
+```
+
+### GitHub Enterprise Server
+
+```yaml
+- uses: 3MUl0R/pr-comment@v1
+  with:
+    message: "Deployed!"
+    github-host: github.example.com
+    github-enterprise-token: ${{ secrets.GHE_TOKEN }}
+```
+
 ## Inputs
 
 | Input | Default | Description |
 |-------|---------|-------------|
-| `message` | | Comment body |
-| `message-path` | | Path(s) to file(s) to use as message (newline-separated) |
+| `message` | | Comment body (mutually exclusive with `message-path`) |
+| `message-path` | | Path(s) or glob(s) to file(s) to use as message (newline-separated, mutually exclusive with `message`) |
 | `message-id` | | Unique ID for finding/updating existing comments |
 | `refresh-message-position` | `false` | Delete + recreate to move updated comment to bottom |
 | `repo-token` | `${{ github.token }}` | GitHub token |
@@ -64,20 +98,32 @@ A lightweight GitHub Action to add, update, or manage pull request comments.
 | `issue` | | Explicit issue/PR number |
 | `update-only` | `false` | Only update existing comments, don't create new |
 | `preformatted` | `false` | Wrap message in a code block |
-| `find` | | Regex pattern(s) to find in existing comment (one per line) |
-| `replace` | | Replacement(s) for find patterns (one per line) |
+| `find` | | Regex pattern(s) to find in existing comment (one per line, supports inline modifiers like `/pattern/gi`) |
+| `replace` | | Replacement(s) for find patterns (one per line; single replacement reused for all patterns) |
+| `github-host` | | GitHub Enterprise Server hostname |
+| `github-enterprise-token` | | Token for GHES |
 
 ## Outputs
 
 | Output | Description |
 |--------|-------------|
 | `comment-created` | `true` if a new comment was created |
-| `comment-updated` | `true` if an existing comment was updated |
+| `comment-updated` | `true` if an existing comment was updated (includes refresh mode) |
 | `comment-id` | ID of the created or updated comment |
 
-## Why?
+## Runtime requirements
 
-Most PR comment actions are built on Node.js and ship hundreds of dependencies. Every few years, GitHub deprecates the Node.js version and every action needs updating. This action uses only `bash`, `jq`, and `gh` — all pre-installed on GitHub runners — so it never needs a Node.js migration.
+This action uses tools pre-installed on all GitHub-hosted runners:
+
+- `bash` — shell execution
+- `gh` — GitHub API calls (authenticated via `repo-token`)
+- `jq` — JSON parsing
+- `perl` — regex find/replace
+
+## Differences from mshick/add-pr-comment
+
+- **No `proxy-url` support.** The original supports a proxy service for commenting on fork-based PRs where `GITHUB_TOKEN` lacks write permissions. This action does not implement proxy support. For fork PRs, consider using a `pull_request_target` event trigger instead.
+- **No Node.js dependency.** This means no vulnerability scanning noise from transitive npm packages and no Node.js version deprecation warnings.
 
 ## License
 
