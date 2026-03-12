@@ -1,4 +1,4 @@
-# PR Comment
+# Bashful Comment
 
 A lightweight GitHub Action to add, update, or manage pull request comments.
 
@@ -11,7 +11,7 @@ Marker-compatible with [mshick/add-pr-comment](https://github.com/mshick/add-pr-
 ### Basic
 
 ```yaml
-- uses: 3MUl0R/pr-comment@v1
+- uses: 3MUl0R/bashful-comment@v1
   with:
     message: |
       Deployment succeeded!
@@ -21,7 +21,7 @@ Marker-compatible with [mshick/add-pr-comment](https://github.com/mshick/add-pr-
 ### Status-aware messages
 
 ```yaml
-- uses: 3MUl0R/pr-comment@v1
+- uses: 3MUl0R/bashful-comment@v1
   if: success() || failure()
   with:
     message-success: "Deploy succeeded"
@@ -31,7 +31,7 @@ Marker-compatible with [mshick/add-pr-comment](https://github.com/mshick/add-pr-
 ### Update instead of duplicate
 
 ```yaml
-- uses: 3MUl0R/pr-comment@v1
+- uses: 3MUl0R/bashful-comment@v1
   with:
     message-id: "deploy-status"
     message: "Latest deploy: ${{ env.VERSION }}"
@@ -40,7 +40,7 @@ Marker-compatible with [mshick/add-pr-comment](https://github.com/mshick/add-pr-
 ### Read message from file
 
 ```yaml
-- uses: 3MUl0R/pr-comment@v1
+- uses: 3MUl0R/bashful-comment@v1
   with:
     message-path: coverage-report.txt
     preformatted: true
@@ -49,7 +49,7 @@ Marker-compatible with [mshick/add-pr-comment](https://github.com/mshick/add-pr-
 ### Glob file paths
 
 ```yaml
-- uses: 3MUl0R/pr-comment@v1
+- uses: 3MUl0R/bashful-comment@v1
   with:
     message-path: |
       reports/*.txt
@@ -59,7 +59,7 @@ Marker-compatible with [mshick/add-pr-comment](https://github.com/mshick/add-pr-
 ### Find and replace in existing comment
 
 ```yaml
-- uses: 3MUl0R/pr-comment@v1
+- uses: 3MUl0R/bashful-comment@v1
   with:
     message-id: "status-tracker"
     find: |
@@ -71,7 +71,7 @@ Marker-compatible with [mshick/add-pr-comment](https://github.com/mshick/add-pr-
 ### GitHub Enterprise Server
 
 ```yaml
-- uses: 3MUl0R/pr-comment@v1
+- uses: 3MUl0R/bashful-comment@v1
   with:
     message: "Deployed!"
     github-host: github.example.com

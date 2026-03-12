@@ -1,4 +1,4 @@
-name: "PR Comment"
+name: "Bashful Comment"
 description: "Add, update, or manage pull request comments. No Node.js — pure shell + GitHub CLI."
 inputs:
   message:
