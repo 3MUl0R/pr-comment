@@ -55,8 +55,15 @@ if [[ -n "${INPUT_MESSAGE:-}" ]] && [[ -n "${INPUT_MESSAGE_PATH:-}" ]]; then
   exit 1
 fi
 
+# ─── Temp file for building the final body ───────────────────────────────────
+# Using a temp file throughout avoids shell command-substitution stripping
+# trailing newlines from file contents.
+BODY_TMPFILE=$(mktemp)
+trap 'rm -f "$BODY_TMPFILE"' EXIT
+
 # ─── Build message ───────────────────────────────────────────────────────────
 MESSAGE=""
+USE_BODY_FILE=false
 
 # Status-specific messages take priority
 case "${INPUT_STATUS:-}" in
@@ -69,10 +76,8 @@ esac
 # Fall back to message or message-path
 if [[ -z "$MESSAGE" ]]; then
   if [[ -n "${INPUT_MESSAGE_PATH:-}" ]]; then
-    # Support glob expansion like the original action
-    # Use a temp file to preserve trailing newlines in file contents
-    MSG_TMPFILE=$(mktemp)
-    trap 'rm -f "$MSG_TMPFILE"' EXIT
+    # Support glob expansion like the original action.
+    # Write directly to temp file to preserve trailing newlines.
     first_file=true
 
     while IFS= read -r raw_pattern; do
@@ -80,14 +85,13 @@ if [[ -z "$MESSAGE" ]]; then
       raw_pattern="${raw_pattern%$'\r'}"
       [[ -z "$raw_pattern" ]] && continue
 
-      # Expand globs only when metacharacters are present; otherwise treat as literal
+      # Expand globs only when metacharacters are present; otherwise treat as literal.
+      # Use compgen -G for safe expansion that handles spaces in directory names.
       files_to_read=()
       if [[ "$raw_pattern" == *'*'* ]] || [[ "$raw_pattern" == *'?'* ]] || [[ "$raw_pattern" == *'['* ]]; then
-        shopt -s nullglob
-        for f in $raw_pattern; do
-          [[ -f "$f" ]] && files_to_read+=("$f")
-        done
-        shopt -u nullglob
+        while IFS= read -r match; do
+          [[ -f "$match" ]] && files_to_read+=("$match")
+        done < <(compgen -G "$raw_pattern" 2>/dev/null || true)
         if [[ ${#files_to_read[@]} -eq 0 ]]; then
           echo "::warning::No files matched glob: $raw_pattern"
         fi
@@ -98,9 +102,9 @@ if [[ -z "$MESSAGE" ]]; then
       for filepath in "${files_to_read[@]}"; do
         if [[ -f "$filepath" ]]; then
           if [[ "$first_file" != "true" ]]; then
-            printf '\n' >> "$MSG_TMPFILE"
+            printf '\n' >> "$BODY_TMPFILE"
           fi
-          cat "$filepath" >> "$MSG_TMPFILE"
+          cat "$filepath" >> "$BODY_TMPFILE"
           first_file=false
         else
           echo "::warning::File not found: $filepath"
@@ -108,8 +112,11 @@ if [[ -z "$MESSAGE" ]]; then
       done
     done <<< "$INPUT_MESSAGE_PATH"
 
-    if [[ -s "$MSG_TMPFILE" ]]; then
-      MESSAGE=$(<"$MSG_TMPFILE")
+    if [[ -s "$BODY_TMPFILE" ]]; then
+      # Mark that we have file-based content; we'll use the temp file path
+      # directly when sending to avoid losing trailing newlines.
+      USE_BODY_FILE=true
+      MESSAGE="(from file)"  # non-empty sentinel for later checks
     fi
   elif [[ -n "${INPUT_MESSAGE:-}" ]]; then
     MESSAGE="$INPUT_MESSAGE"
@@ -117,16 +124,29 @@ if [[ -z "$MESSAGE" ]]; then
 fi
 
 # Preformatted: wrap in code block
-if [[ "${INPUT_PREFORMATTED:-false}" == "true" ]] && [[ -n "$MESSAGE" ]]; then
-  MESSAGE=$(printf '```\n%s\n```' "$MESSAGE")
+if [[ "${INPUT_PREFORMATTED:-false}" == "true" ]]; then
+  if [[ "$USE_BODY_FILE" == "true" ]]; then
+    # Wrap temp file content in code block
+    WRAPPED_TMPFILE=$(mktemp)
+    printf '```\n' > "$WRAPPED_TMPFILE"
+    cat "$BODY_TMPFILE" >> "$WRAPPED_TMPFILE"
+    printf '\n```' >> "$WRAPPED_TMPFILE"
+    mv "$WRAPPED_TMPFILE" "$BODY_TMPFILE"
+  elif [[ -n "$MESSAGE" ]]; then
+    MESSAGE=$(printf '```\n%s\n```' "$MESSAGE")
+  fi
 fi
 
 # ─── Message ID header ──────────────────────────────────────────────────────
 # Use the same marker format as mshick/add-pr-comment for backward compatibility
 if [[ -n "${INPUT_MESSAGE_ID:-}" ]]; then
   MSG_MARKER="<!-- add-pr-comment:${INPUT_MESSAGE_ID} -->"
+  # Build legacy marker directly from the input, not by string replacement,
+  # to avoid corrupting message-ids that contain "add-pr-comment"
+  LEGACY_MARKER="<!-- pr-comment:${INPUT_MESSAGE_ID} -->"
 else
   MSG_MARKER="<!-- add-pr-comment -->"
+  LEGACY_MARKER="<!-- pr-comment -->"
 fi
 
 # ─── Find existing comment ──────────────────────────────────────────────────
@@ -136,7 +156,6 @@ EXISTING_BODY=""
 if [[ "${INPUT_ALLOW_REPEATS:-false}" != "true" ]]; then
   # Search for comments containing our marker OR the legacy pr-comment marker.
   # Uses jq --arg to avoid shell injection via message-id.
-  LEGACY_MARKER="${MSG_MARKER//add-pr-comment/pr-comment}"
   RESULT=$(gh api "${API}/issues/${ISSUE_NUMBER}/comments" --paginate 2>/dev/null \
     | jq --arg marker "$MSG_MARKER" --arg legacy "$LEGACY_MARKER" -c \
       '.[] | select((.body | contains($marker)) or (.body | contains($legacy))) | {id, body}' 2>/dev/null \
@@ -169,11 +188,16 @@ if [[ -n "${INPUT_FIND:-}" ]] && [[ -n "$EXISTING_BODY" ]]; then
     [[ -z "$pattern" ]] && continue
 
     # Parse inline modifiers like /gi, /m, /s (same as original message.ts#L82)
-    # Format: pattern/modifiers — if trailing /flags found, extract them
+    # Supported: g (global), i (case-insensitive), m (multiline), s (dotall)
+    # Unsupported: u, y — these are JavaScript-specific and not available in Perl
     MODIFIERS="gi"
     if [[ "$pattern" =~ ^(.+)/([gimsuy]{1,6})$ ]]; then
       pattern="${BASH_REMATCH[1]}"
       MODIFIERS="${BASH_REMATCH[2]}"
+      # Warn about unsupported modifiers
+      if [[ "$MODIFIERS" == *u* ]] || [[ "$MODIFIERS" == *y* ]]; then
+        echo "::warning::Modifiers 'u' and 'y' are not supported and will be ignored in pattern: ${BASH_REMATCH[0]}"
+      fi
     fi
 
     # Get the corresponding replacement line, or fall back to MESSAGE
@@ -189,7 +213,13 @@ if [[ -n "${INPUT_FIND:-}" ]] && [[ -n "$EXISTING_BODY" ]]; then
         REPL="${REPL%$'\r'}"
       fi
     fi
-    [[ -z "$REPL" ]] && REPL="$MESSAGE"
+    if [[ -z "$REPL" ]]; then
+      if [[ "$USE_BODY_FILE" == "true" ]]; then
+        REPL=$(<"$BODY_TMPFILE")
+      else
+        REPL="$MESSAGE"
+      fi
+    fi
 
     # Use perl safely: pattern and replacement are passed via environment
     # variables, never interpolated into Perl source code.
@@ -206,16 +236,19 @@ if [[ -n "${INPUT_FIND:-}" ]] && [[ -n "$EXISTING_BODY" ]]; then
         local $/;
         my $text = <STDIN>;
 
-        # Compile the regex with the requested modifiers
+        # Build modifier string from supported flags only (g handled separately)
+        my $inline_mods = "";
+        $inline_mods .= "i" if $mods =~ /i/;
+        $inline_mods .= "s" if $mods =~ /s/;
+        $inline_mods .= "m" if $mods =~ /m/;
+
+        # Compile the regex with inline modifiers
         my $re;
-        if    ($mods =~ /i/ && $mods =~ /s/ && $mods =~ /m/) { $re = qr/(?ism:$pat)/; }
-        elsif ($mods =~ /i/ && $mods =~ /s/)                 { $re = qr/(?is:$pat)/;  }
-        elsif ($mods =~ /i/ && $mods =~ /m/)                 { $re = qr/(?im:$pat)/;  }
-        elsif ($mods =~ /s/ && $mods =~ /m/)                 { $re = qr/(?sm:$pat)/;  }
-        elsif ($mods =~ /i/)                                  { $re = qr/(?i:$pat)/;   }
-        elsif ($mods =~ /s/)                                  { $re = qr/(?s:$pat)/;   }
-        elsif ($mods =~ /m/)                                  { $re = qr/(?m:$pat)/;   }
-        else                                                  { $re = qr/$pat/;        }
+        if ($inline_mods ne "") {
+          $re = qr/(?$inline_mods:$pat)/;
+        } else {
+          $re = qr/$pat/;
+        }
 
         # Apply replacement as literal text (no interpolation)
         if ($mods =~ /g/) {
@@ -230,6 +263,7 @@ if [[ -n "${INPUT_FIND:-}" ]] && [[ -n "$EXISTING_BODY" ]]; then
   done <<< "$INPUT_FIND"
 
   MESSAGE="$WORK_BODY"
+  USE_BODY_FILE=false  # find/replace result is in MESSAGE now
 fi
 
 # ─── Check we have a message ────────────────────────────────────────────────
@@ -241,7 +275,20 @@ if [[ -z "$MESSAGE" ]]; then
 fi
 
 # ─── Compose final body ─────────────────────────────────────────────────────
-BODY=$(printf '%s\n\n%s' "$MSG_MARKER" "$MESSAGE")
+# Write the final body to a temp file to preserve trailing newlines,
+# then send via gh api --input.
+FINAL_BODY_FILE=$(mktemp)
+trap 'rm -f "$BODY_TMPFILE" "$FINAL_BODY_FILE"' EXIT
+
+if [[ "$USE_BODY_FILE" == "true" ]]; then
+  # Message came from file(s) — prepend marker to the temp file content
+  printf '%s\n\n' "$MSG_MARKER" > "$FINAL_BODY_FILE"
+  cat "$BODY_TMPFILE" >> "$FINAL_BODY_FILE"
+else
+  printf '%s\n\n%s' "$MSG_MARKER" "$MESSAGE" > "$FINAL_BODY_FILE"
+fi
+
+BODY=$(<"$FINAL_BODY_FILE")
 
 # ─── Create or update comment ───────────────────────────────────────────────
 if [[ -n "$EXISTING_ID" ]]; then
