@@ -16,8 +16,15 @@ API="repos/${REPO}"
 # ─── GHES support ────────────────────────────────────────────────────────────
 if [[ -n "${INPUT_GITHUB_HOST:-}" ]]; then
   export GH_HOST="$INPUT_GITHUB_HOST"
+  # For GHES, gh expects GH_ENTERPRISE_TOKEN. If not explicitly provided,
+  # fall back to the repo-token so users don't need to set both.
+  if [[ -z "${INPUT_GITHUB_ENTERPRISE_TOKEN:-}" ]]; then
+    export GH_ENTERPRISE_TOKEN="${GH_TOKEN}"
+  else
+    export GH_ENTERPRISE_TOKEN="$INPUT_GITHUB_ENTERPRISE_TOKEN"
+  fi
 fi
-if [[ -n "${INPUT_GITHUB_ENTERPRISE_TOKEN:-}" ]]; then
+if [[ -n "${INPUT_GITHUB_ENTERPRISE_TOKEN:-}" ]] && [[ -z "${INPUT_GITHUB_HOST:-}" ]]; then
   export GH_ENTERPRISE_TOKEN="$INPUT_GITHUB_ENTERPRISE_TOKEN"
 fi
 
@@ -63,31 +70,47 @@ esac
 if [[ -z "$MESSAGE" ]]; then
   if [[ -n "${INPUT_MESSAGE_PATH:-}" ]]; then
     # Support glob expansion like the original action
+    # Use a temp file to preserve trailing newlines in file contents
+    MSG_TMPFILE=$(mktemp)
+    trap 'rm -f "$MSG_TMPFILE"' EXIT
+    first_file=true
+
     while IFS= read -r raw_pattern; do
-      # Strip trailing carriage return only (preserve all other whitespace)
+      # Strip trailing carriage return only
       raw_pattern="${raw_pattern%$'\r'}"
       [[ -z "$raw_pattern" ]] && continue
-      # Expand globs; if no match, the pattern is treated as a literal path
-      shopt -s nullglob
-      expanded=( $raw_pattern )
-      shopt -u nullglob
-      if [[ ${#expanded[@]} -eq 0 ]]; then
-        expanded=( "$raw_pattern" )
+
+      # Expand globs only when metacharacters are present; otherwise treat as literal
+      files_to_read=()
+      if [[ "$raw_pattern" == *'*'* ]] || [[ "$raw_pattern" == *'?'* ]] || [[ "$raw_pattern" == *'['* ]]; then
+        shopt -s nullglob
+        for f in $raw_pattern; do
+          [[ -f "$f" ]] && files_to_read+=("$f")
+        done
+        shopt -u nullglob
+        if [[ ${#files_to_read[@]} -eq 0 ]]; then
+          echo "::warning::No files matched glob: $raw_pattern"
+        fi
+      else
+        files_to_read=("$raw_pattern")
       fi
-      for filepath in "${expanded[@]}"; do
+
+      for filepath in "${files_to_read[@]}"; do
         if [[ -f "$filepath" ]]; then
-          [[ -n "$MESSAGE" ]] && MESSAGE+=$'\n'
-          # Read file preserving trailing newlines by appending a sentinel
-          content=$(cat "$filepath"; echo _SENTINEL_)
-          content="${content%_SENTINEL_}"
-          # Strip only the final trailing newline (cat adds one)
-          content="${content%$'\n'}"
-          MESSAGE+="$content"
+          if [[ "$first_file" != "true" ]]; then
+            printf '\n' >> "$MSG_TMPFILE"
+          fi
+          cat "$filepath" >> "$MSG_TMPFILE"
+          first_file=false
         else
           echo "::warning::File not found: $filepath"
         fi
       done
     done <<< "$INPUT_MESSAGE_PATH"
+
+    if [[ -s "$MSG_TMPFILE" ]]; then
+      MESSAGE=$(<"$MSG_TMPFILE")
+    fi
   elif [[ -n "${INPUT_MESSAGE:-}" ]]; then
     MESSAGE="$INPUT_MESSAGE"
   fi
@@ -111,23 +134,17 @@ EXISTING_ID=""
 EXISTING_BODY=""
 
 if [[ "${INPUT_ALLOW_REPEATS:-false}" != "true" ]]; then
-  # Search through all comments for our marker using jq --arg to avoid injection
-  # Output as compact JSON objects, one per line
-  RESULT=$(gh api "${API}/issues/${ISSUE_NUMBER}/comments" --paginate \
-    --jq "$(jq -n --arg marker "$MSG_MARKER" '$marker' | sed 's/^"//' | sed 's/"$//' | xargs -I{} echo ".[] | select(.body | contains(\"{}\")) | {id, body}")" \
-    2>/dev/null || true)
-
-  # Safer approach: dump all comments and filter with jq using --arg
-  if [[ -z "$RESULT" ]]; then
-    RESULT=$(gh api "${API}/issues/${ISSUE_NUMBER}/comments" --paginate 2>/dev/null \
-      | jq --arg marker "$MSG_MARKER" -c '.[] | select(.body | contains($marker)) | {id, body}' 2>/dev/null \
-      | head -1 || true)
-  fi
+  # Search for comments containing our marker OR the legacy pr-comment marker.
+  # Uses jq --arg to avoid shell injection via message-id.
+  LEGACY_MARKER="${MSG_MARKER//add-pr-comment/pr-comment}"
+  RESULT=$(gh api "${API}/issues/${ISSUE_NUMBER}/comments" --paginate 2>/dev/null \
+    | jq --arg marker "$MSG_MARKER" --arg legacy "$LEGACY_MARKER" -c \
+      '.[] | select((.body | contains($marker)) or (.body | contains($legacy))) | {id, body}' 2>/dev/null \
+    | head -1 || true)
 
   if [[ -n "$RESULT" ]]; then
-    # Extract from the first matching compact JSON object
-    EXISTING_ID=$(echo "$RESULT" | head -1 | jq -r '.id')
-    EXISTING_BODY=$(echo "$RESULT" | head -1 | jq -r '.body')
+    EXISTING_ID=$(printf '%s' "$RESULT" | jq -r '.id')
+    EXISTING_BODY=$(printf '%s' "$RESULT" | jq -r '.body')
     echo "Found existing comment: $EXISTING_ID"
   fi
 fi
@@ -166,30 +183,46 @@ if [[ -n "${INPUT_FIND:-}" ]] && [[ -n "$EXISTING_BODY" ]]; then
       # use the full replacement text (original behavior from message.ts#L101)
       REPL_LINE_COUNT=$(printf '%s\n' "$INPUT_REPLACE" | wc -l)
       if [[ "$REPL_LINE_COUNT" -le 1 ]] && [[ $i -gt 0 ]]; then
-        # Single replacement for multiple patterns: reuse it
         REPL="$INPUT_REPLACE"
       else
         REPL=$(printf '%s\n' "$INPUT_REPLACE" | sed -n "$((i + 1))p")
-        # Strip trailing CR
         REPL="${REPL%$'\r'}"
       fi
     fi
     [[ -z "$REPL" ]] && REPL="$MESSAGE"
 
-    # Use perl with env vars to avoid shell injection — pattern and replacement
-    # are passed via environment, not interpolated into the perl source
+    # Use perl safely: pattern and replacement are passed via environment
+    # variables, never interpolated into Perl source code.
+    # The regex is compiled from $ENV, and replacement is treated as a
+    # literal string (no Perl interpolation of $1, @array, etc.).
     WORK_BODY=$(
       PERL_PATTERN="$pattern" PERL_REPL="$REPL" PERL_MODS="$MODIFIERS" \
       perl -e '
+        use strict;
+        use warnings;
         my $pat  = $ENV{PERL_PATTERN};
         my $repl = $ENV{PERL_REPL};
         my $mods = $ENV{PERL_MODS};
         local $/;
         my $text = <STDIN>;
-        # Build the replacement as a literal string (no interpolation)
-        $repl =~ s/\\/\\\\/g;
-        # Apply with eval to support modifier flags
-        eval "\$text =~ s/\$pat/\$repl/$mods";
+
+        # Compile the regex with the requested modifiers
+        my $re;
+        if    ($mods =~ /i/ && $mods =~ /s/ && $mods =~ /m/) { $re = qr/(?ism:$pat)/; }
+        elsif ($mods =~ /i/ && $mods =~ /s/)                 { $re = qr/(?is:$pat)/;  }
+        elsif ($mods =~ /i/ && $mods =~ /m/)                 { $re = qr/(?im:$pat)/;  }
+        elsif ($mods =~ /s/ && $mods =~ /m/)                 { $re = qr/(?sm:$pat)/;  }
+        elsif ($mods =~ /i/)                                  { $re = qr/(?i:$pat)/;   }
+        elsif ($mods =~ /s/)                                  { $re = qr/(?s:$pat)/;   }
+        elsif ($mods =~ /m/)                                  { $re = qr/(?m:$pat)/;   }
+        else                                                  { $re = qr/$pat/;        }
+
+        # Apply replacement as literal text (no interpolation)
+        if ($mods =~ /g/) {
+          $text =~ s/$re/\Q$repl\E/g;
+        } else {
+          $text =~ s/$re/\Q$repl\E/;
+        }
         print $text;
       ' <<< "$WORK_BODY" 2>/dev/null || printf '%s' "$WORK_BODY"
     )

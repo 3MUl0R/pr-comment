@@ -4,7 +4,7 @@ A lightweight GitHub Action to add, update, or manage pull request comments.
 
 **No Node.js required** — uses only `bash`, `jq`, `perl`, and `gh` (all pre-installed on GitHub runners). No `node_modules`, no build step, immune to Node.js version deprecations.
 
-Drop-in compatible with [mshick/add-pr-comment](https://github.com/mshick/add-pr-comment) — uses the same `<!-- add-pr-comment:... -->` markers so existing sticky comments are found and updated seamlessly.
+Marker-compatible with [mshick/add-pr-comment](https://github.com/mshick/add-pr-comment) — uses the same `<!-- add-pr-comment:... -->` comment markers so existing sticky comments are found and updated seamlessly. See [Differences](#differences-from-mshickadd-pr-comment) for feature gaps.
 
 ## Usage
 
@@ -122,7 +122,7 @@ This action uses tools pre-installed on all GitHub-hosted runners:
 
 ## Differences from mshick/add-pr-comment
 
-- **No `proxy-url` support.** The original supports a proxy service for commenting on fork-based PRs where `GITHUB_TOKEN` lacks write permissions. This action does not implement proxy support. For fork PRs, consider using a `pull_request_target` event trigger instead.
+- **No `proxy-url` support.** The original supports a proxy service for commenting on fork-based PRs where `GITHUB_TOKEN` lacks write permissions. This action does not implement proxy support. For fork PRs, consider using a `pull_request_target` event trigger instead. **Security note:** `pull_request_target` runs with write access to the base repo — only use it if your workflow does not check out or execute code from the PR. See [GitHub's security guidance](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#pull_request_target).
 - **No Node.js dependency.** This means no vulnerability scanning noise from transitive npm packages and no Node.js version deprecation warnings.
 
 ## License
