@@ -1,0 +1,107 @@
+name: "PR Comment"
+description: "Add, update, or manage pull request comments. Zero dependencies — pure shell + GitHub CLI."
+inputs:
+  message:
+    description: "The comment message body."
+    required: false
+  message-path:
+    description: "Path(s) to file(s) whose contents become the message. Separate multiple paths with newlines."
+    required: false
+  message-id:
+    description: "Unique identifier for this comment. Used to find/update existing comments instead of creating duplicates."
+    default: ""
+    required: false
+  refresh-message-position:
+    description: "If updating an existing comment, delete and recreate it so it appears at the bottom."
+    default: "false"
+    required: false
+  repo-owner:
+    description: "Repository owner."
+    default: "${{ github.repository_owner }}"
+    required: false
+  repo-name:
+    description: "Repository name."
+    default: "${{ github.event.repository.name }}"
+    required: false
+  repo-token:
+    description: "GitHub token for API access."
+    default: "${{ github.token }}"
+    required: false
+  allow-repeats:
+    description: "Allow duplicate comments (skip checking for existing comment with same message-id)."
+    default: "false"
+    required: false
+  status:
+    description: "Job status for selecting status-specific messages."
+    default: "${{ job.status }}"
+    required: false
+  message-success:
+    description: "Message to use when status is 'success'."
+    required: false
+  message-failure:
+    description: "Message to use when status is 'failure'."
+    required: false
+  message-cancelled:
+    description: "Message to use when status is 'cancelled'."
+    required: false
+  message-skipped:
+    description: "Message to use when status is 'skipped'."
+    required: false
+  issue:
+    description: "Explicit issue or PR number to comment on."
+    required: false
+  update-only:
+    description: "Only update an existing comment; do not create a new one."
+    default: "false"
+    required: false
+  preformatted:
+    description: "Wrap the message in a code block."
+    default: "false"
+    required: false
+  find:
+    description: "Regex pattern(s) to find in an existing comment body (one per line)."
+    required: false
+  replace:
+    description: "Replacement string(s) for each find pattern (one per line)."
+    required: false
+outputs:
+  comment-created:
+    description: "Whether a new comment was created."
+    value: ${{ steps.comment.outputs.comment-created }}
+  comment-updated:
+    description: "Whether an existing comment was updated."
+    value: ${{ steps.comment.outputs.comment-updated }}
+  comment-id:
+    description: "The ID of the created or updated comment."
+    value: ${{ steps.comment.outputs.comment-id }}
+branding:
+  icon: message-circle
+  color: blue
+runs:
+  using: composite
+  steps:
+    - id: comment
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.repo-token }}
+        INPUT_MESSAGE: ${{ inputs.message }}
+        INPUT_MESSAGE_PATH: ${{ inputs.message-path }}
+        INPUT_MESSAGE_ID: ${{ inputs.message-id }}
+        INPUT_REFRESH_POSITION: ${{ inputs.refresh-message-position }}
+        INPUT_REPO_OWNER: ${{ inputs.repo-owner }}
+        INPUT_REPO_NAME: ${{ inputs.repo-name }}
+        INPUT_ALLOW_REPEATS: ${{ inputs.allow-repeats }}
+        INPUT_STATUS: ${{ inputs.status }}
+        INPUT_MESSAGE_SUCCESS: ${{ inputs.message-success }}
+        INPUT_MESSAGE_FAILURE: ${{ inputs.message-failure }}
+        INPUT_MESSAGE_CANCELLED: ${{ inputs.message-cancelled }}
+        INPUT_MESSAGE_SKIPPED: ${{ inputs.message-skipped }}
+        INPUT_ISSUE: ${{ inputs.issue }}
+        INPUT_UPDATE_ONLY: ${{ inputs.update-only }}
+        INPUT_PREFORMATTED: ${{ inputs.preformatted }}
+        INPUT_FIND: ${{ inputs.find }}
+        INPUT_REPLACE: ${{ inputs.replace }}
+        GITHUB_EVENT_PATH: ${{ github.event_path }}
+        GITHUB_SHA: ${{ github.sha }}
+      run: |
+        ${{ github.action_path }}/pr-comment.sh
